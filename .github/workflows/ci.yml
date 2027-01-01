@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build, Test & Verify (macOS)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Swift & Xcode toolchain
+        run: |
+          swift --version
+          xcodebuild -version || true
+
+      - name: Lint plists, entitlements, localized strings, and shell scripts
+        run: |
+          plutil -lint \
+            Resources/Info.plist \
+            Resources/FinderSync-Info.plist \
+            Resources/ClearGate.entitlements \
+            Resources/FinderSync.entitlements \
+            Resources/lproj/*.lproj/*.strings \
+            Resources/FinderSync-lproj/*.lproj/*.strings
+          bash -n Scripts/build_app.sh
+          bash -n Scripts/package_release.sh
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck Scripts/build_app.sh Scripts/package_release.sh
+          fi
+
+      - name: Type-check FinderSyncExtension
+        run: |
+          SDK_PATH="$(xcrun --show-sdk-path)"
+          ARCH="$(uname -m)"
+          swiftc -typecheck \
+            -target "${ARCH}-apple-macosx13.0" \
+            -sdk "$SDK_PATH" \
+            -module-name ClearGateFinderSync \
+            -parse-as-library \
+            -application-extension \
+            -framework Cocoa \
+            -framework FinderSync \
+            -framework Security \
+            Sources/FinderSyncExtension/FinderSyncExtension.swift
+
+      - name: Run full unit test suite
+        run: swift test --parallel
+
+      - name: Build & sign ClearGate.app bundle (Universal Binary)
+        run: bash Scripts/build_app.sh --universal
+
+      - name: Smoke-test release packaging & Homebrew Cask template
+        run: |
+          GITHUB_OWNER="${GITHUB_REPOSITORY_OWNER:-ClearGate}" bash Scripts/package_release.sh --host-only
+          ruby -c dist/cleargate.rb
+          (cd dist && shasum -a 256 -c SHA256SUMS.txt)
+
+      - name: Archive & upload Universal ClearGate.app artifact
+        run: ditto -c -k --sequesterRsrc --keepParent ClearGate.app ClearGate-universal.zip
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClearGate-universal
+          path: ClearGate-universal.zip
+          retention-days: 7

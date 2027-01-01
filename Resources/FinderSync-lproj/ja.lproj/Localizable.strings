@@ -1,0 +1,5 @@
+"menu.parent" = "ClearGate セキュリティ修復";
+"menu.repair" = "ワンクリック解除・修復";
+"menu.unquarantine" = "隔離属性を削除 (Unquarantine)";
+"menu.resign" = "スマート段階再署名";
+"menu.inspect" = "署名と安全状態を検査";

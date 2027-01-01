@@ -1,0 +1,41 @@
+# Swift Package Manager & Build Artifacts
+/.build/
+/.swiftpm/
+/Packages/
+
+# Compiled App Bundles & Distribution Output
+/ClearGate.app/
+/dist/
+/*.app/
+/*.appex/
+/*.iconset/
+/*.icns
+/*.dmg
+/*.pkg
+*.dSYM/
+*.xcresult/
+
+# Xcode & IDE
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+*.moved-aside
+*.pbxuser
+*.mode1v3
+*.mode2v3
+*.perspectivev3
+*.xccheckout
+*.xcscmblueprint
+.vscode/
+.idea/
+
+# macOS System & Temp Files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+*.swp
+*.swo
+*~
+*.log

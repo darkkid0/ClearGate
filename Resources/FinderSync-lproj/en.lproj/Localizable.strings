@@ -1,0 +1,5 @@
+"menu.parent" = "ClearGate Security Repair";
+"menu.repair" = "Unlock & Repair “Damaged” App";
+"menu.unquarantine" = "Remove Quarantine";
+"menu.resign" = "Bottom-Up Smart Re-sign";
+"menu.inspect" = "Inspect Signature & Status";

@@ -1,0 +1,5 @@
+"menu.parent" = "ClearGate Sicherheitsreparatur";
+"menu.repair" = "1-Klick Entsperren & Reparieren";
+"menu.unquarantine" = "Quarantäne entfernen";
+"menu.resign" = "Smart-Neusignierung";
+"menu.inspect" = "Signatur & Status prüfen";

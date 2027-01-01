@@ -1,0 +1,5 @@
+"menu.parent" = "ClearGate 安全修复";
+"menu.repair" = "一键修复“已损坏”应用";
+"menu.unquarantine" = "移除隔离属性 (Unquarantine)";
+"menu.resign" = "智能逐层重签 (保留 Entitlements)";
+"menu.inspect" = "检测签名与安全状态";

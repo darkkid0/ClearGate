@@ -1,0 +1,5 @@
+"menu.parent" = "ClearGate 安全修復";
+"menu.repair" = "一鍵修復「已損毀」應用程式";
+"menu.unquarantine" = "移除隔離屬性 (Unquarantine)";
+"menu.resign" = "智慧逐層重簽 (保留 Entitlements)";
+"menu.inspect" = "偵測簽章與安全狀態";

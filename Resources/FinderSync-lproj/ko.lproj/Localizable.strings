@@ -1,0 +1,5 @@
+"menu.parent" = "ClearGate 보안 복구";
+"menu.repair" = "원클릭 잠금 해제 및 복구";
+"menu.unquarantine" = "격리 속성 제거 (Unquarantine)";
+"menu.resign" = "스마트 단계별 재서명";
+"menu.inspect" = "서명 및 보안 상태 검사";
