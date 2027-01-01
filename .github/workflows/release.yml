@@ -1,0 +1,277 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0; leave blank to use v<CFBundleShortVersionString>)'
+        required: false
+        default: ''
+      prerelease:
+        description: 'Mark as prerelease'
+        required: false
+        type: boolean
+        default: false
+      draft:
+        description: 'Create as draft release'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build Universal Release & Publish (macOS)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve & validate release version and tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+          EXT_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/FinderSync-Info.plist)"
+          if [[ "$APP_VERSION" != "$EXT_VERSION" ]]; then
+            echo "Error: Version mismatch between Resources/Info.plist ($APP_VERSION) and Resources/FinderSync-Info.plist ($EXT_VERSION)" >&2
+            exit 1
+          fi
+
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            RELEASE_TAG="$REF_NAME"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            RELEASE_TAG="$INPUT_TAG"
+          else
+            RELEASE_TAG="v${APP_VERSION}"
+          fi
+
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Error: Invalid release tag '$RELEASE_TAG' (expected SemVer tag like v1.0.0)" >&2
+            exit 1
+          fi
+
+          TAG_VERSION="${RELEASE_TAG#v}"
+          TAG_BASE_VERSION="${TAG_VERSION%%-*}"
+          if [[ "$TAG_BASE_VERSION" != "$APP_VERSION" ]]; then
+            echo "Error: Tag '$RELEASE_TAG' does not match CFBundleShortVersionString '$APP_VERSION' in Resources/Info.plist" >&2
+            exit 1
+          fi
+
+          IS_PRERELEASE="false"
+          if [[ "$INPUT_PRERELEASE" == "true" || "$RELEASE_TAG" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          IS_DRAFT="false"
+          if [[ "$INPUT_DRAFT" == "true" ]]; then
+            IS_DRAFT="true"
+          fi
+
+          {
+            echo "APP_VERSION=${APP_VERSION}"
+            echo "RELEASE_TAG=${RELEASE_TAG}"
+            echo "IS_PRERELEASE=${IS_PRERELEASE}"
+            echo "IS_DRAFT=${IS_DRAFT}"
+          } >> "$GITHUB_ENV"
+
+          echo "Release tag: ${RELEASE_TAG} (app version: ${APP_VERSION}, prerelease: ${IS_PRERELEASE}, draft: ${IS_DRAFT})"
+
+      - name: Lint plists, entitlements, localized strings, and shell scripts
+        run: |
+          set -euo pipefail
+          plutil -lint \
+            Resources/Info.plist \
+            Resources/FinderSync-Info.plist \
+            Resources/ClearGate.entitlements \
+            Resources/FinderSync.entitlements \
+            Resources/lproj/*.lproj/*.strings \
+            Resources/FinderSync-lproj/*.lproj/*.strings
+          bash -n Scripts/build_app.sh Scripts/package_release.sh
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck Scripts/build_app.sh Scripts/package_release.sh
+          fi
+
+      - name: Type-check FinderSyncExtension (arm64 + x86_64)
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --show-sdk-path)"
+          for arch in arm64 x86_64; do
+            swiftc -typecheck \
+              -target "${arch}-apple-macosx13.0" \
+              -sdk "$SDK_PATH" \
+              -module-name ClearGateFinderSync \
+              -parse-as-library \
+              -application-extension \
+              -framework Cocoa \
+              -framework FinderSync \
+              -framework Security \
+              Sources/FinderSyncExtension/FinderSyncExtension.swift
+          done
+
+      - name: Run full unit test suite
+        run: swift test --parallel
+
+      - name: Configure optional Developer ID signing & notarization
+        env:
+          DEVELOPER_ID_CERT_BASE64: ${{ secrets.DEVELOPER_ID_CERT_BASE64 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+          SIGN_IDENTITY_SECRET: ${{ secrets.SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          SIGN_IDENTITY="-"
+          NOTARY_PROFILE=""
+          SIGNING_MODE="adhoc"
+          KEYCHAIN_PATH=""
+
+          if [[ -n "$DEVELOPER_ID_CERT_BASE64" && -n "$DEVELOPER_ID_CERT_PASSWORD" && -n "$SIGN_IDENTITY_SECRET" ]]; then
+            KEYCHAIN_PATH="${RUNNER_TEMP}/cleargate-signing.keychain-db"
+            KEYCHAIN_PASS="$(uuidgen)"
+            CERT_PATH="${RUNNER_TEMP}/developer_id.p12"
+
+            printf '%s' "$DEVELOPER_ID_CERT_BASE64" | base64 --decode > "$CERT_PATH"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" \
+              -P "$DEVELOPER_ID_CERT_PASSWORD" \
+              -A -t cert -f pkcs12 \
+              -k "$KEYCHAIN_PATH"
+            rm -f "$CERT_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+            security default-keychain -s "$KEYCHAIN_PATH"
+
+            SIGN_IDENTITY="$SIGN_IDENTITY_SECRET"
+            SIGNING_MODE="developer_id"
+
+            if [[ -n "$APPLE_ID" && -n "$APPLE_TEAM_ID" && -n "$APPLE_APP_SPECIFIC_PASSWORD" ]]; then
+              NOTARY_PROFILE="cleargate-notary"
+              xcrun notarytool store-credentials "$NOTARY_PROFILE" \
+                --apple-id "$APPLE_ID" \
+                --team-id "$APPLE_TEAM_ID" \
+                --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+                --keychain "$KEYCHAIN_PATH"
+              SIGNING_MODE="notarized"
+            fi
+          fi
+
+          {
+            echo "SIGN_IDENTITY=${SIGN_IDENTITY}"
+            echo "NOTARY_PROFILE=${NOTARY_PROFILE}"
+            echo "SIGNING_MODE=${SIGNING_MODE}"
+            echo "KEYCHAIN_PATH=${KEYCHAIN_PATH}"
+          } >> "$GITHUB_ENV"
+
+          echo "Configured signing mode: ${SIGNING_MODE}"
+
+      - name: Build & package Universal Binary release artifacts
+        env:
+          GITHUB_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          bash Scripts/package_release.sh --universal
+          ruby -c dist/cleargate.rb
+          (cd dist && shasum -a 256 -c SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Upload release artifacts backup
+        uses: actions/upload-artifact@v7
+        with:
+          name: ClearGate-${{ env.RELEASE_TAG }}-dist
+          path: dist/
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          DMG_FILE="dist/ClearGate-${APP_VERSION}-universal.dmg"
+          ZIP_FILE="dist/ClearGate-${APP_VERSION}-universal.zip"
+          SUMS_FILE="dist/SHA256SUMS.txt"
+          CASK_FILE="dist/cleargate.rb"
+
+          for f in "$DMG_FILE" "$ZIP_FILE" "$SUMS_FILE" "$CASK_FILE"; do
+            if [[ ! -f "$f" ]]; then
+              echo "Error: Expected release artifact missing: $f" >&2
+              exit 1
+            fi
+          done
+
+          NOTES_FILE="${RUNNER_TEMP}/release_notes.md"
+          {
+            echo "## ClearGate ${RELEASE_TAG}"
+            echo ""
+            echo "- **Architecture**: Universal Binary (\`arm64\` Apple Silicon + \`x86_64\` Intel)"
+            echo "- **System Requirements**: macOS 13.0 (Ventura) or later"
+            if [[ "$SIGNING_MODE" == "notarized" ]]; then
+              echo "- **Signing**: Developer ID signed & Apple notarized"
+            elif [[ "$SIGNING_MODE" == "developer_id" ]]; then
+              echo "- **Signing**: Developer ID signed"
+            else
+              echo "- **Signing**: Ad-Hoc signed open-source build (if macOS Gatekeeper blocks first launch, run \`xattr -dr com.apple.quarantine /Applications/ClearGate.app\` after dragging to \`/Applications\`)"
+            fi
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo '```text'
+            cat "$SUMS_FILE"
+            echo '```'
+          } > "$NOTES_FILE"
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists; updating assets and notes..."
+            gh release upload "$RELEASE_TAG" \
+              "$DMG_FILE" "$ZIP_FILE" "$SUMS_FILE" "$CASK_FILE" \
+              --clobber
+            gh release edit "$RELEASE_TAG" \
+              --title "ClearGate ${RELEASE_TAG}" \
+              --notes-file "$NOTES_FILE"
+          else
+            CREATE_ARGS=(
+              "$RELEASE_TAG"
+              "$DMG_FILE"
+              "$ZIP_FILE"
+              "$SUMS_FILE"
+              "$CASK_FILE"
+              --title "ClearGate ${RELEASE_TAG}"
+              --target "$GITHUB_SHA"
+              --notes "$(cat "$NOTES_FILE")"
+              --generate-notes
+            )
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            if [[ "$IS_DRAFT" == "true" ]]; then
+              CREATE_ARGS+=(--draft)
+            fi
+            gh release create "${CREATE_ARGS[@]}"
+          fi
+
+      - name: Clean up temporary signing keychain
+        if: always()
+        run: |
+          if [[ -n "${KEYCHAIN_PATH:-}" && -f "${KEYCHAIN_PATH}" ]]; then
+            security delete-keychain "${KEYCHAIN_PATH}" || true
+          fi
+          rm -f "${RUNNER_TEMP}/developer_id.p12" || true
