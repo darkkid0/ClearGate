@@ -252,7 +252,9 @@ enum SecurityInspector {
             return .directory
         }
 
-        // Must be a regular file (rejects FIFOs, blocking devices like `/dev/zero`, sockets, and symlinks to them)
+        // Must be a regular file (rejects FIFOs, infinite/blocking devices like `/dev/zero` or `/dev/urandom`, sockets,
+        // and symlinks to them). Do NOT rely on subprocess timeouts alone: once a character device reaches `spctl`,
+        // `syspolicyd` keeps hashing it forever in `scanFileData` even after the `spctl` client times out and exits.
         guard ShellHelper.isRegularFile(at: url, followSymlinks: true) else {
             return .other
         }
@@ -796,6 +798,11 @@ enum SecurityInspector {
         }
     }
 
+    /// Evaluates Gatekeeper policy via `spctl`.
+    /// - Important: Callers MUST pre-validate that `path` is a safe regular file or verified bundle before calling this.
+    ///   `timeoutSeconds` only terminates the client `spctl` process; if an infinite device (e.g. `/dev/zero`) reaches
+    ///   `spctl`, `syspolicyd` does not cancel its background `scanFileData` SHA-1 thread on XPC disconnect and will
+    ///   leak a permanent 100% CPU worker until `syspolicyd` is restarted (`sudo killall -9 syspolicyd`).
     private static func assessGatekeeper(path: String, kind: TargetFileKind, timeoutSeconds: Double = 20.0) async -> ProcessOutput {
         switch kind {
         case .appBundle, .machOBinary, .plugin, .framework:

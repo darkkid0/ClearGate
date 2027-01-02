@@ -554,7 +554,9 @@ final class BundleSafetyAndScannerTests: ClearGateTestCase {
         let dedupNested = RepairEngine.discoverNestedSignableItems(in: hostApp, immutableCanonicalRoot: canonicalHost)
         XCTAssertEqual(dedupNested.map(\.lastPathComponent), ["SubExt.appex"], "Nested .appex main executable must be deduplicated instead of double-signed")
 
-        // 1d. Symlink to `/dev/zero` named `.dmg`/`.dylib` must classify as `.other` and return immediately (never hang spctl/lipo!)
+        // 1d. Symlink to `/dev/zero` named `.dmg`/`.dylib` must classify as `.other` and return immediately (never reach spctl/lipo!).
+        // WARNING: Never run `spctl --assess` directly against `/dev/zero` or `/dev/urandom` as a negative probe, even with
+        // a shell timeout — killing `spctl` does NOT cancel `syspolicyd`'s background SHA-1 scan and leaks a 100% CPU thread.
         let zeroDmg = workDir.appendingPathComponent("hang.dmg")
         try fm.createSymbolicLink(atPath: zeroDmg.path, withDestinationPath: "/dev/zero")
         XCTAssertEqual(SecurityInspector.classify(url: zeroDmg), .other)
